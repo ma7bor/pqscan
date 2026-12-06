@@ -1,4 +1,5 @@
 # pqscan
+n[![CI](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml/badge.svg)](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml)
 
 Find quantum-vulnerable cryptography in your code and key files, and get a CBOM.
 
