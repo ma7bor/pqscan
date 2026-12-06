@@ -1,0 +1,5 @@
+# The keys under tests/fixtures/keys were generated only for the tests and protect nothing.
+version: 2
+secret:
+  ignored_paths:
+    - tests/fixtures/keys/**
