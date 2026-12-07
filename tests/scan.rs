@@ -102,3 +102,10 @@ fn cbom_and_sarif_are_valid_shapes() {
 fn fail_on_vulnerable_exit_code() {
     assert_eq!(pqscan(&["--fail-on-vulnerable", &fixtures("src")]).0, 2);
 }
+
+#[test]
+fn bad_host_target_fails_without_output() {
+    let (code, out) = pqscan(&["--host", "ftp://example.com"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("0 files and 1 servers scanned"));
+}

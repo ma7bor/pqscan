@@ -1,6 +1,7 @@
 //! pqscan: find quantum-vulnerable cryptography in code and key files.
 
 mod detect;
+mod net;
 mod report;
 
 use clap::{Parser, ValueEnum};
@@ -18,9 +19,12 @@ const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
     about = "Find quantum-vulnerable cryptography in code and key files, and write a CBOM"
 )]
 struct Cli {
-    /// Directory or file to scan.
-    #[arg(default_value = ".")]
-    path: PathBuf,
+    /// Directory or file to scan (default: the current directory, unless --host is given).
+    path: Option<PathBuf>,
+    /// Ask a TLS or SSH server which key exchange it offers: host, host:port,
+    /// tls://host:port or ssh://host:port (port 22 means SSH). Repeatable.
+    #[arg(long = "host", value_name = "TARGET")]
+    hosts: Vec<String>,
     /// Output format.
     #[arg(short, long, value_enum, default_value_t = Format::Text)]
     format: Format,
@@ -41,21 +45,40 @@ enum Format {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let files: Vec<PathBuf> = ignore::WalkBuilder::new(&cli.path)
-        .build()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .map(ignore::DirEntry::into_path)
-        .collect();
+    let root = match (&cli.path, cli.hosts.is_empty()) {
+        (Some(p), _) => Some(p.clone()),
+        (None, true) => Some(PathBuf::from(".")),
+        (None, false) => None,
+    };
+    let files: Vec<PathBuf> = match &root {
+        Some(root) => ignore::WalkBuilder::new(root)
+            .build()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+            .map(ignore::DirEntry::into_path)
+            .collect(),
+        None => Vec::new(),
+    };
 
-    let mut findings: Vec<_> = files
-        .par_iter()
-        .flat_map(|p| scan_file(&cli.path, p))
-        .collect();
+    let mut findings: Vec<_> = match &root {
+        Some(root) => files.par_iter().flat_map(|p| scan_file(root, p)).collect(),
+        None => Vec::new(),
+    };
     findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    let mut unreachable = false;
+    let probed: Vec<_> = cli.hosts.par_iter().map(|h| (h, net::probe(h))).collect();
+    for (host, result) in probed {
+        match result {
+            Ok(f) => findings.extend(f),
+            Err(e) => {
+                eprintln!("pqscan: {host}: {e}");
+                unreachable = true;
+            }
+        }
+    }
 
     let rendered = match cli.format {
-        Format::Text => report::text(&findings, files.len()),
+        Format::Text => report::text(&findings, files.len(), cli.hosts.len()),
         Format::Cbom => pretty(&report::cbom(&findings)),
         Format::Sarif => pretty(&report::sarif(&findings)),
     };
@@ -75,6 +98,8 @@ fn main() -> ExitCode {
         .any(|f| f.algorithm.status == detect::Status::Vulnerable);
     if cli.fail_on_vulnerable && vulnerable {
         ExitCode::from(2)
+    } else if unreachable {
+        ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }

@@ -46,6 +46,33 @@ pqscan . --fail-on-vulnerable             # exit 2 if anything is vulnerable (CI
 
 `.gitignore` is respected, binary files and files over 4 MiB are skipped.
 
+## Servers
+
+`--host` asks a running TLS or SSH server which key exchange it uses. It can be given
+several times, alone or with a path, and the findings go into every output format.
+
+```console
+$ pqscan --host cloudflare.com --host github.com:443 --host github.com:22
+PQ-SAFE     ML-KEM  tls-key-exchange tls://cloudflare.com:443  TLS 1.3 key exchange X25519MLKEM768 (hybrid ML-KEM-768 + X25519)
+VULNERABLE  X25519  tls-key-exchange tls://github.com:443  TLS 1.3 key exchange: the server chose x25519 over X25519MLKEM768
+PQ-SAFE     ML-KEM  ssh-key-exchange ssh://github.com:22  post-quantum key exchange offered: mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com
+VULNERABLE  EdDSA   ssh-host-key ssh://github.com:22  host key algorithm ssh-ed25519
+VULNERABLE  ECDSA   ssh-host-key ssh://github.com:22  host key algorithm ecdsa-sha2-nistp256
+VULNERABLE  RSA     ssh-host-key ssh://github.com:22  host key algorithm rsa-sha2-512
+
+0 files and 3 servers scanned, 6 findings, 4 quantum-vulnerable
+```
+
+- **TLS** (default port 443, or `tls://host:port`): pqscan sends a TLS 1.3 ClientHello whose
+  only key share is X25519MLKEM768, and reads the ServerHello. A server that answers with a
+  HelloRetryRequest for another group, or with TLS 1.2, is reported as quantum-vulnerable.
+- **SSH** (port 22, or `ssh://host:port`): pqscan reads the server's KEXINIT and reports
+  the post-quantum key exchanges it offers (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`)
+  and its host key types.
+
+Only the first messages are exchanged: no handshake is completed and no certificate is
+checked. A server that can't be reached makes pqscan exit 1.
+
 ## Install
 
 ```sh

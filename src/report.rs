@@ -16,17 +16,21 @@ fn status_label(s: Status) -> &'static str {
     }
 }
 
-pub fn text(findings: &[Finding], files: usize) -> String {
+pub fn text(findings: &[Finding], files: usize, hosts: usize) -> String {
     let mut out = String::new();
     for f in findings {
         let what = f.material.unwrap_or("use");
+        // Line 0 marks a network finding: the path is the server.
+        let place = if f.line == 0 {
+            f.path.clone()
+        } else {
+            format!("{}:{}", f.path, f.line)
+        };
         out += &format!(
-            "{:<11} {:<7} {:<12} {}:{}  {}\n",
+            "{:<11} {:<7} {:<12} {place}  {}\n",
             status_label(f.algorithm.status),
             f.algorithm.name,
             what,
-            f.path,
-            f.line,
             f.context
         );
     }
@@ -40,9 +44,12 @@ pub fn text(findings: &[Finding], files: usize) -> String {
         .iter()
         .filter(|f| f.algorithm.status == Status::Vulnerable)
         .count();
+    let scanned = match hosts {
+        0 => format!("{files} files"),
+        _ => format!("{files} files and {hosts} servers"),
+    };
     out += &format!(
-        "\n{} files scanned, {} findings, {} quantum-vulnerable\n",
-        files,
+        "\n{scanned} scanned, {} findings, {} quantum-vulnerable\n",
         findings.len(),
         vulnerable
     );
@@ -118,7 +125,7 @@ pub fn sarif(findings: &[Finding]) -> Value {
                 "message": { "text": format!("{} ({}) {ADVICE}.", f.algorithm.name, f.material.unwrap_or(f.algorithm.primitive)) },
                 "locations": [{ "physicalLocation": {
                     "artifactLocation": { "uri": f.path.replace('\\', "/") },
-                    "region": { "startLine": f.line },
+                    "region": { "startLine": f.line.max(1) },
                 }}],
             })
         })
