@@ -1,16 +1,45 @@
-# pqscan
+<h1 align="center">pqscan</h1>
 
-[![CI](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml/badge.svg)](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml)
+<p align="center">
+  <b>Find quantum-vulnerable cryptography before attackers with a quantum computer do.</b><br>
+  In your code, key files, TLS/SSH servers and live traffic, with a CBOM at the end.
+</p>
 
-Find quantum-vulnerable cryptography in your code, key files, TLS/SSH servers and live traffic, and get a CBOM.
+<p align="center">
+  <a href="https://github.com/ma7bor/pqscan/actions/workflows/ci.yml"><img src="https://github.com/ma7bor/pqscan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ma7bor/pqscan/actions/workflows/interop.yml"><img src="https://github.com/ma7bor/pqscan/actions/workflows/interop.yml/badge.svg" alt="Interop matrix"></a>
+  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT or Apache-2.0">
+  <img src="https://img.shields.io/badge/rust-2024-orange?logo=rust" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/output-CycloneDX%20CBOM%20%7C%20SARIF-informational" alt="Output: CycloneDX CBOM, SARIF">
+</p>
+
+<p align="center">
+  <img src="demo/pqscan-demo.gif" alt="pqscan scans a small app in four languages, asks Cloudflare and GitHub which key exchange they use, then watches curl, OpenSSL 3.5 and ssh connect out and reports which ones are still quantum-vulnerable" width="900">
+</p>
+
+| | |
+|---|---|
+| **Code and key files** | Java, Kotlin, Scala, Go, Python, JavaScript/TypeScript, C#, Rust; PEM keys and certificates (ML-DSA and ML-KEM included), OpenSSH keys |
+| **Servers** (`--host`) | which TLS group and SSH key exchange a server picks, and its host keys |
+| **Live traffic** (`--watch`) | every TLS and SSH handshake on a Linux host, with the processes on both ends, via eBPF |
+| **Reports** | terminal, CycloneDX 1.6 CBOM, SARIF for GitHub code scanning, `--fail-on-vulnerable` for CI |
+| **Tested** | against 14 TLS and SSH implementations in a weekly [interop matrix](#interop-matrix) |
 
 ```console
-$ pqscan .
-VULNERABLE  RSA     use          src/Keys.java:6  KeyPairGenerator.getInstance("RSA"
-VULNERABLE  EdDSA   private-key  deploy/id_ed25519:1  -----BEGIN OPENSSH PRIVATE KEY-----
-PQ-SAFE     ML-KEM  use          src/keys.go:13  mlkem.GenerateKey768
+$ pqscan examples/demo-app
+VULNERABLE  RSA     use          billing/InvoiceSigner.java:11  KeyPairGenerator.getInstance("RSA
+VULNERABLE  RSA     use          billing/InvoiceSigner.java:17  Signature.getInstance("SHA256withRSA
+VULNERABLE  RSA     certificate  certs/api.crt:1  -----BEGIN CERTIFICATE-----
+PQ-SAFE     ML-DSA  certificate  certs/pq-api.crt:1  -----BEGIN CERTIFICATE-----
+VULNERABLE  EdDSA   public-key   deploy/id_ed25519.pub:1  ssh-ed25519
+VULNERABLE  X25519  use          gateway/handshake.go:11  ecdh.X25519()
+PQ-SAFE     ML-KEM  use          gateway/handshake.go:15  mlkem.GenerateKey768
+VULNERABLE  RSA     use          web/session.ts:3  generateKeyPairSync("rsa"
+VULNERABLE  ECDH    use          web/session.ts:6  createECDH(
+VULNERABLE  EdDSA   use          worker/tokens.py:5  ed25519.Ed25519PrivateKey.generate(
+VULNERABLE  EC      use          worker/tokens.py:9  ec.generate_private_key(
 
-1876 files scanned, 258 findings, 228 quantum-vulnerable
+8 files scanned, 11 findings, 9 quantum-vulnerable
 ```
 
 A large quantum computer breaks RSA, elliptic curves (ECDSA, ECDH, EdDSA, X25519), DH and
@@ -163,6 +192,9 @@ python3 interop/run.py --out out --pqscan target/release/pqscan
 ```sh
 cargo install --git https://github.com/ma7bor/pqscan
 ```
+
+The GIF at the top is `demo/run-demo.sh`, recorded by `demo/record.sh` (needs asciinema,
+agg and sudo for the `--watch` part).
 
 ## Limits
 
