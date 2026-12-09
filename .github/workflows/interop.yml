@@ -1,0 +1,33 @@
+name: interop
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    branches: [main]
+    paths: ["interop/**", ".github/workflows/interop.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqscan-interop
+          key: interop-${{ hashFiles('interop/versions.env', 'interop/build.sh') }}
+      - run: interop/build.sh
+      - run: cargo build --release
+      - run: python3 interop/run.py --out "$RUNNER_TEMP" --pqscan target/release/pqscan
+      - run: cat "$RUNNER_TEMP/RESULTS.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: interop-results
+          path: |
+            ${{ runner.temp }}/results.json
+            ${{ runner.temp }}/RESULTS.md

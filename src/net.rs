@@ -9,6 +9,10 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 const X25519MLKEM768: u16 = 0x11ec;
+const SECP256R1MLKEM768: u16 = 0x11eb;
+const SECP384R1MLKEM1024: u16 = 0x11ed;
+const MLKEM768: u16 = 0x0201;
+const MLKEM1024: u16 = 0x0202;
 const X25519: u16 = 0x001d;
 const SECP256R1: u16 = 0x0017;
 const SECP384R1: u16 = 0x0018;
@@ -95,17 +99,19 @@ pub enum TlsAnswer {
 
 fn tls_finding(target: &str, answer: TlsAnswer) -> Finding {
     let (algorithm, context) = match answer {
-        TlsAnswer::Tls13(X25519MLKEM768) | TlsAnswer::Retry(X25519MLKEM768) => (
-            alg("ML-KEM", "kem", Status::PostQuantum),
-            "TLS 1.3 key exchange X25519MLKEM768 (hybrid ML-KEM-768 + X25519)".to_string(),
-        ),
-        TlsAnswer::Tls13(g) | TlsAnswer::Retry(g) => (
-            group_algorithm(g),
-            format!(
-                "TLS 1.3 key exchange: the server chose {} over X25519MLKEM768",
-                group_name(g)
+        TlsAnswer::Tls13(g) | TlsAnswer::Retry(g) => match pq_group(g) {
+            Some(name) => (
+                alg("ML-KEM", "kem", Status::PostQuantum),
+                format!("TLS 1.3 key exchange {name}"),
             ),
-        ),
+            None => (
+                group_algorithm(g),
+                format!(
+                    "TLS 1.3 key exchange: the server chose {} over the post-quantum groups",
+                    group_name(g)
+                ),
+            ),
+        },
         TlsAnswer::Tls12 => (
             alg("ECDH", "key-agree", Status::Vulnerable),
             "TLS 1.2 only: classical key exchange".to_string(),
@@ -123,6 +129,18 @@ fn tls_finding(target: &str, answer: TlsAnswer) -> Finding {
         algorithm,
         material: Some("tls-key-exchange"),
         context,
+    }
+}
+
+/// The ML-KEM groups pqscan offers (draft-ietf-tls-ecdhe-mlkem, draft-ietf-tls-mlkem).
+fn pq_group(g: u16) -> Option<&'static str> {
+    match g {
+        X25519MLKEM768 => Some("X25519MLKEM768 (hybrid ML-KEM-768 + X25519)"),
+        SECP256R1MLKEM768 => Some("SecP256r1MLKEM768 (hybrid ML-KEM-768 + P-256)"),
+        SECP384R1MLKEM1024 => Some("SecP384r1MLKEM1024 (hybrid ML-KEM-1024 + P-384)"),
+        MLKEM768 => Some("MLKEM768 (ML-KEM-768 alone)"),
+        MLKEM1024 => Some("MLKEM1024 (ML-KEM-1024 alone)"),
+        _ => None,
     }
 }
 
@@ -168,7 +186,16 @@ pub fn client_hello(host: &str) -> Vec<u8> {
         sni.extend_from_slice(name);
         extension(&mut ext, 0x0000, &sni);
     }
-    let groups = [X25519MLKEM768, X25519, SECP256R1, SECP384R1];
+    let groups = [
+        X25519MLKEM768,
+        SECP256R1MLKEM768,
+        SECP384R1MLKEM1024,
+        MLKEM768,
+        MLKEM1024,
+        X25519,
+        SECP256R1,
+        SECP384R1,
+    ];
     let mut list = Vec::new();
     put_u16(&mut list, (groups.len() * 2) as u16);
     groups.iter().for_each(|g| put_u16(&mut list, *g));
@@ -510,6 +537,28 @@ mod tests {
             ("ECDH", Status::Vulnerable)
         );
         assert!(f.context.contains("secp256r1"));
+        // A server without X25519MLKEM768 that asks for another ML-KEM group is post-quantum too.
+        for g in [SECP256R1MLKEM768, SECP384R1MLKEM1024, MLKEM768, MLKEM1024] {
+            let f = tls_finding("tls://h:443", TlsAnswer::Retry(g));
+            assert_eq!(f.algorithm.status, Status::PostQuantum, "group 0x{g:04x}");
+        }
+    }
+
+    #[test]
+    fn client_hello_offers_every_ml_kem_group() {
+        let hello = client_hello("example.com");
+        for g in [
+            X25519MLKEM768,
+            SECP256R1MLKEM768,
+            SECP384R1MLKEM1024,
+            MLKEM768,
+            MLKEM1024,
+        ] {
+            assert!(
+                hello.windows(2).any(|w| w == g.to_be_bytes()),
+                "group 0x{g:04x}"
+            );
+        }
     }
 
     fn kexinit_packet(kex: &str, host_keys: &str) -> Vec<u8> {

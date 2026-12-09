@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml/badge.svg)](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml)
 
-Find quantum-vulnerable cryptography in your code and key files, and get a CBOM.
+Find quantum-vulnerable cryptography in your code, key files and live TLS/SSH servers, and get a CBOM.
 
 ```console
 $ pqscan .
@@ -54,7 +54,7 @@ several times, alone or with a path, and the findings go into every output forma
 ```console
 $ pqscan --host cloudflare.com --host github.com:443 --host github.com:22
 PQ-SAFE     ML-KEM  tls-key-exchange tls://cloudflare.com:443  TLS 1.3 key exchange X25519MLKEM768 (hybrid ML-KEM-768 + X25519)
-VULNERABLE  X25519  tls-key-exchange tls://github.com:443  TLS 1.3 key exchange: the server chose x25519 over X25519MLKEM768
+VULNERABLE  X25519  tls-key-exchange tls://github.com:443  TLS 1.3 key exchange: the server chose x25519 over the post-quantum groups
 PQ-SAFE     ML-KEM  ssh-key-exchange ssh://github.com:22  post-quantum key exchange offered: mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com
 VULNERABLE  EdDSA   ssh-host-key ssh://github.com:22  host key algorithm ssh-ed25519
 VULNERABLE  ECDSA   ssh-host-key ssh://github.com:22  host key algorithm ecdsa-sha2-nistp256
@@ -63,15 +63,56 @@ VULNERABLE  RSA     ssh-host-key ssh://github.com:22  host key algorithm rsa-sha
 0 files and 3 servers scanned, 6 findings, 4 quantum-vulnerable
 ```
 
-- **TLS** (default port 443, or `tls://host:port`): pqscan sends a TLS 1.3 ClientHello whose
-  only key share is X25519MLKEM768, and reads the ServerHello. A server that answers with a
-  HelloRetryRequest for another group, or with TLS 1.2, is reported as quantum-vulnerable.
+- **TLS** (default port 443, or `tls://host:port`): pqscan sends a TLS 1.3 ClientHello that
+  offers every ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768,
+  MLKEM1024) with an X25519MLKEM768 key share, and reads the ServerHello. A server that picks,
+  or asks with a HelloRetryRequest for, an ML-KEM group is post-quantum; one that picks a
+  classical group, or answers with TLS 1.2, is reported as quantum-vulnerable.
 - **SSH** (port 22, or `ssh://host:port`): pqscan reads the server's KEXINIT and reports
-  the post-quantum key exchanges it offers (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`)
-  and its host key types.
+  the post-quantum key exchanges it offers (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
+  `mlkem1024nistp384-sha384`, `sntrup761x25519-sha512`) and its host key types, ML-DSA
+  included.
 
 Only the first messages are exchanged: no handshake is completed and no certificate is
 checked. A server that can't be reached makes pqscan exit 1.
+
+## Interop matrix
+
+[`interop/`](interop) builds 7 TLS and 7 SSH implementations from pinned releases, runs every
+client against every server with each post-quantum algorithm, and records what the handshake
+actually negotiated. It also runs `pqscan --host` against each server, restricted to one
+algorithm at a time, and checks the verdict. Full tables: [interop/RESULTS.md](interop/RESULTS.md).
+A weekly workflow reruns it.
+
+- TLS 1.3: OpenSSL 3.5 and 4.1, Go crypto/tls, rustls, Java 25 and 27, Node.js.
+- SSH: OpenSSH 10.6, Dropbear, Go x/crypto/ssh, russh, sshj, AsyncSSH, Paramiko.
+
+What it found (December 2026):
+
+- At their defaults, every TLS pair agrees on X25519MLKEM768. Every SSH pair that connects agrees
+  on a post-quantum key exchange, except with sshj 0.41.2, which has none.
+- Java 25 and 27 support X25519MLKEM768 only: no other ML-KEM group and no ML-DSA certificates.
+- A Go 1.27 client can't connect to an OpenSSL or Node.js server with an ML-DSA certificate
+  chain. Go leaves ML-DSA out of `signature_algorithms_cert` to get past TLS-inspecting
+  middleboxes ([golang/go#82536](https://github.com/golang/go/issues/82536)), and OpenSSL
+  enforces that list.
+- Go can't load ML-DSA private keys in OpenSSL's default format (seed and expanded key). It
+  needs `openssl pkey -provparam ml-dsa.output_formats=seed-only`.
+- A Paramiko server can't talk to a Dropbear client. Dropbear sends a guessed key exchange
+  packet, and Paramiko doesn't discard it when the guess is wrong
+  ([paramiko/paramiko#418](https://github.com/paramiko/paramiko/issues/418)).
+- Dropbear's client prefers sntrup761x25519 and so picks it over ML-KEM whenever the server
+  supports both.
+
+The matrix also found a pqscan bug, fixed in the same change. pqscan offered only
+X25519MLKEM768, so it reported a server that supports only SecP256r1MLKEM768,
+SecP384r1MLKEM1024 or MLKEM768 as quantum-vulnerable.
+
+```sh
+interop/build.sh   # slow the first time; cached in ~/.cache/pqscan-interop
+cargo build --release
+python3 interop/run.py --out out --pqscan target/release/pqscan
+```
 
 ## Install
 
