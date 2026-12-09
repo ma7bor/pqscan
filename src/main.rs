@@ -3,6 +3,7 @@
 mod detect;
 mod net;
 mod report;
+mod watch;
 
 use clap::{Parser, ValueEnum};
 use rayon::prelude::*;
@@ -19,12 +20,17 @@ const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
     about = "Find quantum-vulnerable cryptography in code and key files, and write a CBOM"
 )]
 struct Cli {
-    /// Directory or file to scan (default: the current directory, unless --host is given).
+    /// Directory or file to scan (default: the current directory, unless --host or --watch is given).
     path: Option<PathBuf>,
     /// Ask a TLS or SSH server which key exchange it offers: host, host:port,
     /// tls://host:port or ssh://host:port (port 22 means SSH). Repeatable.
     #[arg(long = "host", value_name = "TARGET")]
     hosts: Vec<String>,
+    /// Watch the TLS and SSH handshakes on this host for SECONDS (0: until
+    /// killed) and report which key exchange each connection used and which
+    /// processes made it. Linux only, needs root: it loads an eBPF filter.
+    #[arg(long, value_name = "SECONDS")]
+    watch: Option<u64>,
     /// Output format.
     #[arg(short, long, value_enum, default_value_t = Format::Text)]
     format: Format,
@@ -45,7 +51,7 @@ enum Format {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = match (&cli.path, cli.hosts.is_empty()) {
+    let root = match (&cli.path, cli.hosts.is_empty() && cli.watch.is_none()) {
         (Some(p), _) => Some(p.clone()),
         (None, true) => Some(PathBuf::from(".")),
         (None, false) => None,
@@ -76,9 +82,22 @@ fn main() -> ExitCode {
             }
         }
     }
+    let mut servers = cli.hosts.len();
+    if let Some(seconds) = cli.watch {
+        match watch::run(seconds) {
+            Ok(f) => {
+                servers += f.len();
+                findings.extend(f);
+            }
+            Err(e) => {
+                eprintln!("pqscan: --watch: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     let rendered = match cli.format {
-        Format::Text => report::text(&findings, files.len(), cli.hosts.len()),
+        Format::Text => report::text(&findings, files.len(), servers),
         Format::Cbom => pretty(&report::cbom(&findings)),
         Format::Sarif => pretty(&report::sarif(&findings)),
     };

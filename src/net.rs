@@ -85,7 +85,7 @@ fn invalid(msg: String) -> io::Error {
 
 /// What the server answered to a ClientHello that offers X25519MLKEM768 with a
 /// key share, and classical groups without one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsAnswer {
     /// TLS 1.3 ServerHello with a key share for this group.
     Tls13(u16),
@@ -133,7 +133,7 @@ fn tls_finding(target: &str, answer: TlsAnswer) -> Finding {
 }
 
 /// The ML-KEM groups pqscan offers (draft-ietf-tls-ecdhe-mlkem, draft-ietf-tls-mlkem).
-fn pq_group(g: u16) -> Option<&'static str> {
+pub(crate) fn pq_group(g: u16) -> Option<&'static str> {
     match g {
         X25519MLKEM768 => Some("X25519MLKEM768 (hybrid ML-KEM-768 + X25519)"),
         SECP256R1MLKEM768 => Some("SecP256r1MLKEM768 (hybrid ML-KEM-768 + P-256)"),
@@ -144,7 +144,7 @@ fn pq_group(g: u16) -> Option<&'static str> {
     }
 }
 
-fn group_algorithm(g: u16) -> Algorithm {
+pub(crate) fn group_algorithm(g: u16) -> Algorithm {
     match g {
         X25519 | 0x001e => alg("X25519", "key-agree", Status::Vulnerable),
         0x0100..=0x01ff => alg("DH", "key-agree", Status::Vulnerable),
@@ -152,7 +152,7 @@ fn group_algorithm(g: u16) -> Algorithm {
     }
 }
 
-fn group_name(g: u16) -> String {
+pub(crate) fn group_name(g: u16) -> String {
     match g {
         X25519 => "x25519".into(),
         0x001e => "x448".into(),
@@ -163,7 +163,7 @@ fn group_name(g: u16) -> String {
     }
 }
 
-fn alg(name: &'static str, primitive: &'static str, status: Status) -> Algorithm {
+pub(crate) fn alg(name: &'static str, primitive: &'static str, status: Status) -> Algorithm {
     Algorithm {
         name,
         primitive,
@@ -278,7 +278,8 @@ fn read_tls_answer(stream: &mut impl Read) -> io::Result<TlsAnswer> {
     }
 }
 
-/// Parses a ServerHello handshake message (type, length and body).
+/// Parses a ServerHello handshake message (type, length and body). It may be
+/// cut short after the key_share group, as when `--watch` sees one TCP segment.
 pub fn parse_server_hello(msg: &[u8]) -> io::Result<TlsAnswer> {
     let mut r = Reader(msg);
     if r.u8()? != 2 {
@@ -294,19 +295,23 @@ pub fn parse_server_hello(msg: &[u8]) -> io::Result<TlsAnswer> {
     let mut group = None;
     if !r.0.is_empty() {
         let ext_len = r.u16()? as usize;
-        let mut e = Reader(r.take(ext_len)?);
+        let mut e = Reader(r.take(ext_len.min(r.0.len()))?);
         while !e.0.is_empty() {
             let typ = e.u16()?;
             let len = e.u16()? as usize;
+            if typ == 0x0033 {
+                // Read the group before the (large) key, which may be cut off.
+                group = Some(e.u16()?);
+                break;
+            }
             let mut data = Reader(e.take(len)?);
-            match typ {
-                0x002b => version = data.u16()?,
-                0x0033 => group = Some(data.u16()?),
-                _ => {}
+            if typ == 0x002b {
+                version = data.u16()?;
             }
         }
     }
-    if version != 0x0304 {
+    // Only TLS 1.3 has key_share, so it decides even if supported_versions was cut off.
+    if version != 0x0304 && group.is_none() {
         return Ok(TlsAnswer::Tls12);
     }
     let group = group.ok_or_else(|| bad("TLS 1.3 ServerHello without key_share".into()))?;
@@ -405,6 +410,22 @@ pub fn parse_kexinit(packet: &[u8]) -> io::Result<KexInit> {
     })
 }
 
+/// The algorithm behind one SSH key exchange name.
+pub(crate) fn ssh_kex_algorithm(name: &str) -> Algorithm {
+    if name.starts_with("mlkem") {
+        alg("ML-KEM", "kem", Status::PostQuantum)
+    } else if name.starts_with("sntrup") {
+        // Post-quantum, but not a NIST standard.
+        alg("sntrup761", "kem", Status::PostQuantum)
+    } else if name.contains("25519") {
+        alg("X25519", "key-agree", Status::Vulnerable)
+    } else if name.starts_with("diffie-hellman") {
+        alg("DH", "key-agree", Status::Vulnerable)
+    } else {
+        alg("ECDH", "key-agree", Status::Vulnerable)
+    }
+}
+
 fn ssh_findings(target: &str, k: &KexInit) -> Vec<Finding> {
     let mut out = Vec::new();
     let pq: Vec<&str> = k
@@ -422,15 +443,8 @@ fn ssh_findings(target: &str, k: &KexInit) -> Vec<Finding> {
     };
     if pq.is_empty() {
         let first = k.kex.first().map(String::as_str).unwrap_or("none");
-        let a = if first.contains("25519") {
-            alg("X25519", "key-agree", Status::Vulnerable)
-        } else if first.starts_with("diffie-hellman") {
-            alg("DH", "key-agree", Status::Vulnerable)
-        } else {
-            alg("ECDH", "key-agree", Status::Vulnerable)
-        };
         out.push(finding(
-            a,
+            ssh_kex_algorithm(first),
             "ssh-key-exchange",
             format!("no post-quantum key exchange offered; preferred: {first}"),
         ));

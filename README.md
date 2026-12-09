@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml/badge.svg)](https://github.com/ma7bor/pqscan/actions/workflows/ci.yml)
 
-Find quantum-vulnerable cryptography in your code, key files and live TLS/SSH servers, and get a CBOM.
+Find quantum-vulnerable cryptography in your code, key files, TLS/SSH servers and live traffic, and get a CBOM.
 
 ```console
 $ pqscan .
@@ -75,6 +75,50 @@ VULNERABLE  RSA     ssh-host-key ssh://github.com:22  host key algorithm rsa-sha
 
 Only the first messages are exchanged: no handshake is completed and no certificate is
 checked. A server that can't be reached makes pqscan exit 1.
+
+## Live traffic (`--watch`, Linux)
+
+`--host` asks one server what it offers. `--watch` shows what the machine actually
+negotiates: every TLS and SSH handshake on every interface, which key exchange it used, and
+which processes made it. It's the readiness map for a host: which programs still agree on keys
+a future quantum computer could recover from recorded traffic ("harvest now, decrypt later").
+
+```console
+$ sudo pqscan --watch 60
+pqscan: watching TLS and SSH handshakes on all interfaces
+VULNERABLE  X25519    python3[705] 127.0.0.1:35772 -> openssl[3172] 127.0.0.1:33021  TLS 1.3 key exchange x25519
+PQ-SAFE     ML-KEM    java[741] 127.0.0.1:53174 -> python3[415] 127.0.0.1:49441  TLS 1.3 key exchange X25519MLKEM768 (hybrid ML-KEM-768 + X25519)
+PQ-SAFE     sntrup761 python3[705] 127.0.0.1:37690 -> sshd-session[4399] 127.0.0.1:43105  SSH key exchange sntrup761x25519-sha512, host key ssh-ed25519
+VULNERABLE  X25519    java[4731] 127.0.0.1:41258 -> python3[415] 127.0.0.1:53557  SSH key exchange curve25519-sha256, host key ssh-ed25519
+```
+
+(An excerpt from the interop matrix, where a Python proxy sits between each client and server.)
+Each line appears as the handshake happens. When the time is up (`0` watches until killed),
+the usual report follows, with connections grouped by client, server and key exchange, so
+`-f cbom` and `-f sarif` work too.
+
+How it works:
+
+- An **eBPF socket filter** ([`bpf/watch.bpf.c`](bpf/watch.bpf.c), loaded with
+  [aya](https://aya-rs.dev)) passes up only the TCP segments that start with a TLS ServerHello,
+  an SSH version line or an SSH KEXINIT. Bulk traffic never leaves the kernel.
+- **TLS**: the group comes from the ServerHello, even when its ML-KEM key share runs into the
+  next segment. After a HelloRetryRequest, the ServerHello that follows decides.
+- **SSH**: both KEXINITs are read and the key exchange is worked out the way the protocol does
+  (the client's first choice that the server supports), so it is what was used, not just what
+  was offered. Connections with no algorithm in common fail before any key exchange and are
+  left out.
+- **Processes**: an eBPF program on the `sock/inet_sock_set_state` tracepoint records which
+  process called `connect()`, so even connections that close within milliseconds are named.
+  Servers are found through their listening socket.
+
+Tested against the interop matrix: run alongside it, `--watch` reported all 818 handshakes
+that reached a key exchange with the same group or key exchange the matrix's proxy recorded,
+and named the client and server process of every one.
+
+Needs Linux 4.16 or newer and root (CAP_NET_RAW and CAP_BPF). Not covered yet: the group of
+a TLS 1.2 key exchange (it's in a later message; TLS 1.2 is reported as classical), QUIC, and
+IPv6 extension headers. Traffic the host only forwards has no local process to name.
 
 ## Interop matrix
 

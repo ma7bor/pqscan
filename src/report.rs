@@ -9,7 +9,7 @@ const RULE_ID: &str = "PQ001";
 const ADVICE: &str = "is not quantum-safe: NIST IR 8547 deprecates it after 2030 and disallows it after 2035; \
 CNSA 2.0 asks for ML-KEM-1024 and ML-DSA-87";
 
-fn status_label(s: Status) -> &'static str {
+pub(crate) fn status_label(s: Status) -> &'static str {
     match s {
         Status::Vulnerable => "VULNERABLE",
         Status::PostQuantum => "PQ-SAFE",
